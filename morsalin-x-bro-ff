@@ -1,0 +1,221 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -u
+
+APP="MORSALIN X BRO FF"
+CMD="morsalin-x-bro-ff"
+DATA_DIR="$HOME/.morsalin-x-bro-ff"
+REPORT_DIR="$DATA_DIR/reports"
+mkdir -p "$REPORT_DIR"
+
+line() { printf '%s\n' "------------------------------------------------------------"; }
+pause() { echo; read -r -p "Press Enter to continue..." _; }
+has() { command -v "$1" >/dev/null 2>&1; }
+
+header() {
+  clear 2>/dev/null || true
+  line
+  printf '  %s\n' "$APP"
+  printf '  Defensive Termux Toolkit | v1.0.0\n'
+  line
+}
+
+need_authorization() {
+  echo "Use this module only on a domain you own or are explicitly allowed to inspect."
+  read -r -p 'Type AUTHORIZED to continue: ' answer
+  [[ "$answer" == "AUTHORIZED" ]]
+}
+
+valid_domain() {
+  [[ "$1" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$ ]]
+}
+
+setup() {
+  echo "Installing basic dependencies..."
+  pkg update
+  pkg install curl dnsutils openssl whois coreutils grep sed gawk -y
+  echo "Dependency setup finished."
+}
+
+device_info() {
+  header
+  echo "DEVICE DIAGNOSTICS"
+  echo "Date: $(date)"
+  echo "Android/Kernel: $(uname -a)"
+  echo "Architecture: $(uname -m)"
+  echo "Termux home: $HOME"
+  echo "Storage:"
+  df -h "$HOME" 2>/dev/null || true
+  echo
+  echo "Memory:"
+  if [[ -r /proc/meminfo ]]; then
+    grep -E 'MemTotal|MemAvailable' /proc/meminfo
+  else
+    echo "Memory information unavailable."
+  fi
+  pause
+}
+
+website_audit() {
+  header
+  echo "WEBSITE HTTPS / HEADER CHECK"
+  need_authorization || { echo "Cancelled."; pause; return; }
+  read -r -p "Domain (example.com): " domain
+  valid_domain "$domain" || { echo "Invalid domain format."; pause; return; }
+  has curl || { echo "curl is missing. Run setup first."; pause; return; }
+  report="$REPORT_DIR/website-$(date +%Y%m%d-%H%M%S).txt"
+  {
+    echo "$APP - Website configuration report"
+    echo "Target: $domain"
+    echo "Date: $(date)"
+    echo
+    echo "HTTPS response headers:"
+    curl -sSIL --max-time 15 "https://$domain" 2>&1 | head -n 50
+    echo
+    echo "Security header presence:"
+    headers="$(curl -sSI --max-time 15 "https://$domain" 2>/dev/null | tr -d '\r')"
+    for h in strict-transport-security content-security-policy x-content-type-options x-frame-options referrer-policy permissions-policy; do
+      if printf '%s\n' "$headers" | grep -qi "^$h:"; then
+        echo "[PRESENT] $h"
+      else
+        echo "[NOT DETECTED] $h"
+      fi
+    done
+  } | tee "$report"
+  echo
+  echo "Saved report: $report"
+  pause
+}
+
+dns_check() {
+  header
+  echo "DNS RECORD INSPECTION"
+  need_authorization || { echo "Cancelled."; pause; return; }
+  read -r -p "Domain: " domain
+  valid_domain "$domain" || { echo "Invalid domain format."; pause; return; }
+  has dig || { echo "dnsutils is missing. Run setup first."; pause; return; }
+  report="$REPORT_DIR/dns-$(date +%Y%m%d-%H%M%S).txt"
+  {
+    echo "$APP - DNS report for $domain"
+    echo "Date: $(date)"
+    for type in A AAAA MX NS TXT CAA; do
+      echo
+      echo "[$type]"
+      dig +noall +answer "$domain" "$type"
+    done
+  } | tee "$report"
+  echo "Saved report: $report"
+  pause
+}
+
+tls_check() {
+  header
+  echo "TLS CERTIFICATE CHECK"
+  need_authorization || { echo "Cancelled."; pause; return; }
+  read -r -p "Domain: " domain
+  valid_domain "$domain" || { echo "Invalid domain format."; pause; return; }
+  has openssl || { echo "openssl is missing. Run setup first."; pause; return; }
+  report="$REPORT_DIR/tls-$(date +%Y%m%d-%H%M%S).txt"
+  {
+    echo "$APP - TLS certificate report for $domain"
+    echo "Date: $(date)"
+    timeout 15 openssl s_client -connect "$domain:443" -servername "$domain" </dev/null 2>/dev/null |
+      openssl x509 -noout -subject -issuer -dates -fingerprint -sha256 2>&1
+  } | tee "$report"
+  echo "Saved report: $report"
+  pause
+}
+
+whois_check() {
+  header
+  echo "WHOIS LOOKUP"
+  need_authorization || { echo "Cancelled."; pause; return; }
+  read -r -p "Domain: " domain
+  valid_domain "$domain" || { echo "Invalid domain format."; pause; return; }
+  has whois || { echo "whois is missing. Run setup first."; pause; return; }
+  report="$REPORT_DIR/whois-$(date +%Y%m%d-%H%M%S).txt"
+  whois "$domain" 2>&1 | tee "$report"
+  echo "Saved report: $report"
+  pause
+}
+
+hash_file() {
+  header
+  echo "SHA-256 FILE HASH"
+  read -r -p "Full file path: " file
+  [[ -f "$file" ]] || { echo "File not found."; pause; return; }
+  sha256sum "$file"
+  pause
+}
+
+password_lab() {
+  header
+  echo "LOCAL PASSWORD LAB"
+  echo "1) Generate a random password"
+  echo "2) Check a password locally"
+  read -r -p "Choose: " choice
+  case "$choice" in
+    1)
+      read -r -p "Length (12-64): " n
+      [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 12 && n <= 64 )) || { echo "Choose a length from 12 to 64."; pause; return; }
+      if has openssl; then
+        openssl rand -base64 96 | tr -dc 'A-Za-z0-9!@#%+=' | head -c "$n"
+        echo
+      else
+        echo "openssl missing. Run setup first."
+      fi
+      ;;
+    2)
+      read -r -s -p "Enter password (input hidden): " pw
+      echo
+      score=0
+      (( ${#pw} >= 12 )) && ((score+=1))
+      [[ "$pw" =~ [a-z] ]] && ((score+=1))
+      [[ "$pw" =~ [A-Z] ]] && ((score+=1))
+      [[ "$pw" =~ [0-9] ]] && ((score+=1))
+      [[ "$pw" =~ [^a-zA-Z0-9] ]] && ((score+=1))
+      echo "Length: ${#pw} characters"
+      echo "Variety score: $score/5 (basic local estimate)"
+      unset pw
+      ;;
+    *) echo "Invalid choice." ;;
+  esac
+  pause
+}
+
+reports() {
+  header
+  echo "REPORT CENTER"
+  ls -lah "$REPORT_DIR"
+  pause
+}
+
+while true; do
+  header
+  cat <<'MENU'
+  1. Setup dependencies
+  2. Device diagnostics
+  3. Website HTTPS / security-header audit
+  4. DNS record inspection
+  5. TLS certificate inspection
+  6. WHOIS lookup
+  7. SHA-256 file hash
+  8. Local password lab
+  9. Report center
+  0. Exit
+MENU
+  line
+  read -r -p "Select an option: " choice
+  case "$choice" in
+    1) setup; pause ;;
+    2) device_info ;;
+    3) website_audit ;;
+    4) dns_check ;;
+    5) tls_check ;;
+    6) whois_check ;;
+    7) hash_file ;;
+    8) password_lab ;;
+    9) reports ;;
+    0) echo "Goodbye."; exit 0 ;;
+    *) echo "Invalid option."; pause ;;
+  esac
+done
